@@ -8,16 +8,17 @@ Keep the public API stable. YouTube's HTML and JSON change often; isolate that f
 
 ```
 lib/youtube_explode_dart.dart   public library
-lib/solvers.dart                 optional JS solvers (not in the main library)
-lib/js_challenge.dart            challenge interfaces for custom solvers
+lib/solvers.dart                 optional JS solvers / CDP runner (`dart:io`, not in main library)
+lib/js_challenge.dart            challenge, PO token & BaseWebJsRunner interfaces
 lib/src/youtube_explode_base.dart
 lib/src/videos|playlists|channels|search|common|exceptions   public domain
-lib/src/reverse_engineering      internal parsing, cipher, HTTP, challenges
+lib/src/reverse_engineering      internal parsing, cipher, HTTP, challenges, botguard, sabr
 lib/src/extensions               parsing helpers
+packages/youtube_explode_webview Flutter WebView companion package (`WebViewJsRunner`, `WebViewBotGuardBundle`)
 test/                            dart test
 ```
 
-`YoutubeExplode` owns one `YoutubeHttpClient` and the domain clients (`videos`, `playlists`, `channels`, `search`). Callers must be able to `close()` it; `close()` closes the HTTP client and disposes the JS solver.
+`YoutubeExplode` owns one `YoutubeHttpClient` and the domain clients (`videos`, `playlists`, `channels`, `search`). Callers must be able to `close()` it; `close()` closes the HTTP client and disposes the JS solver and PO token provider (shared `BaseWebJsRunner`s are disposed by the caller unless `ownsRunner: true`).
 
 ## Dependency direction
 
@@ -52,6 +53,29 @@ When a client stops working, deprecate it and name the replacement. Do not delet
 
 Signature deciphering and JS challenges go through `BaseJSChallengeSolver`. If a client needs a decipher and no solver was passed, fetch the watch page and use the built-in cipher path already in `StreamClient`.
 
+## PO Tokens, EJS, and SABR maintenance
+
+- **Pure-Dart boundary**: Keep `dart:io` strictly inside `lib/solvers.dart` (`deno_ejs_solver.dart`, `chromium_cdp_js_runner.dart`) and Flutter strictly inside `packages/youtube_explode_webview/`. Never import `dart:io` into `lib/youtube_explode_dart.dart`, `lib/js_challenge.dart`, `sabr/`, or `botguard/`.
+- **Shared `BaseWebJsRunner` invariants** (`web_js_runner.dart`, `runner_ejs_solver.dart`, `botguard_po_token_provider.dart`, `chromium_cdp_js_runner.dart`, `webview_js_runner.dart`):
+  - Keep both callers serialized on the same anchored `https://www.youtube.com/robots.txt` page; `RunnerEJSSolver` must use idempotent `ensureContext` (never `resetContext` when initialized) so BotGuard's minter (`globalThis.__ytBgSignalOutput` / `__ytBgMintToken`) is not wiped mid-bootstrap.
+  - Evaluate EJS bundles in global scope (`(0, eval)(...)`) and keep `_sanitizeForBrowser` rewriting `globalThis.location =` / `window.location =` so Chromium/WebView does not navigate away and destroy JS state.
+  - Ensure `ChromiumCdpJsRunner` drains both `stdout` and `stderr` continuously to prevent pipe deadlocks and cleans up the process and temp dir on `dispose()`.
+- **SABR/UMP invariants** (`lib/src/reverse_engineering/sabr/`, `stream_client.dart`):
+  - Keep `BytesBuilder(copy: true)` in `SabrUmpProcessor` (`UmpReader._buffer` is reused across chunks).
+  - For `SabrVideoStreamInfo`, populate `SabrBootstrap.audioFormat` with a distinct discard audio format (never the video's own `formatId`).
+  - Keep `SabrStream.chunks()` supporting `onPause`/`onResume` backpressure and non-blocking `onCancel`.
+- **What breaks most often (churn order)** — track upstream `yt-dlp`, `yt-dlp-ejs`, `bgutils-js`, and `googlevideo`:
+  1. **High churn**: `ejs_modules.g.dart` (`n`/`sig` obfuscation changes from `yt-dlp-ejs`); `YoutubeApiClient` versions/payloads (`youtube_api_client.dart`) and `YoutubeClientPoPolicy` rules (`po_token_policy.dart`) as YouTube tightens or retires clients.
+  2. **Medium churn**: BotGuard watch-page scraping (`web_page_attestation.dart`: `ytAtN`, `ytAtR`, `ytcfg.set` field count limit, `EVENT_ID`, `eacrToken`, `_googleThPathExp`), `/api/jnn/v1/GenerateIT` keys/constants, `kBotGuardRuntimeScript` (`bgVm.a` glue), or PO token identity binding (e.g. if logged-in clients later require `requiresPlayerPoToken: true` bound to `dataSyncId` instead of `visitorData`). The BotGuard interpreter VM itself is fetched live at runtime.
+  3. **Low churn**: UMP framing (`ump_reader.dart`) and protobuf field numbers (`sabr_proto_codec.dart`), which safely skip unknown parts/fields unless YouTube adds a required control message.
+
+| Symptom | Where to check |
+|---|---|
+| `403` / throttling on `WEB_REMIX` or `n`/`sig` solver errors | Update `ejs_modules.g.dart` (`yt-dlp-ejs`) and check `RunnerEJSSolver` sanitization |
+| `Watch page has no paired BotGuard challenge` or empty VM snapshot | Check `web_page_attestation.dart` / `botguard_po_token_provider.dart` (`yt-dlp`, `bgutils-js`) |
+| Persistent `StreamProtectionStatus = 3` with valid PO token | Check `po_token_policy.dart`, `dataSyncId` vs `visitorData` binding, or `StreamerContext` fields |
+| Logged-out playback failures (`visionos` / `visionosSabr` / `androidVr`) | Update client versions/headers in `youtube_api_client.dart` and `po_token_policy.dart` |
+
 ## Errors
 
 Throw a subclass of `YoutubeExplodeException`. The message says whether the failure is on YouTube's side or a library bug, and includes the request when it came from HTTP.
@@ -61,6 +85,8 @@ Throw a subclass of `YoutubeExplodeException`. The message says whether the fail
 | HTTP 5xx | `TransientFailureException` | 1 |
 | HTTP 429 or `/sorry/` | `RequestLimitExceededException` | 2 |
 | HTTP 4xx | `FatalFailureException` | 3 |
+| SABR network error (`SabrFailureKind.network`) | `SabrProtocolException` | 1 |
+| SABR protocol / attestation / reload | `SabrProtocolException` | 5 (no further retries) |
 | Video unplayable | `VideoUnplayableException` | 5 (no further retries) |
 | Client already closed | `HttpClientClosedException` | never retry |
 
