@@ -137,10 +137,11 @@ final ytWithPot = YoutubeExplode(
       ? BotGuardPoTokenProvider(runner: runner, httpClient: httpClient)
       : null,
 );
+// On shutdown: ytWithPot.close(); runner?.dispose(); (shared runner is not owned by ytWithPot).
 ```
 
 ### SABR streaming
-Clients such as `YoutubeApiClient.visionosSabr` or `YoutubeApiClient.webRemix` may return `SabrAudioStreamInfo` / `SabrVideoStreamInfo` entries (`manifest.sabrAudio`, `manifest.sabrVideo`). They stream via `yt.videos.streams.get(streamInfo)` or with seeking/readahead control via `yt.videos.streams.openSabrStream(streamInfo, initialPlayerTimeMs: ...)`.
+Clients such as `YoutubeApiClient.visionosSabr` or `YoutubeApiClient.webRemix` may return `SabrAudioStreamInfo` / `SabrVideoStreamInfo` entries (`manifest.sabrAudio`, `manifest.sabrVideo`). They stream raw bytes via `yt.videos.streams.get(streamInfo)` or segment chunks (`startRange`, `startMs`) with seeking/readahead control via `yt.videos.streams.openSabrStream(streamInfo, initialPlayerTimeMs: ...).chunks()`. If `SabrProtocolException` reports `SabrFailureKind.attestationRequired`, call `poTokenProvider.invalidateSession()` before retrying.
 
 
 
