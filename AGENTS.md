@@ -34,7 +34,7 @@ A new feature follows that order: parser first, then client method, then export 
 ## Public API
 
 - Export a type only from the matching barrel (`channels.dart`, `videos.dart`, `streams.dart`, …) and from `lib/youtube_explode_dart.dart`. Page parsers, cipher, and player JSON stay unexported.
-- JS runtimes stay out of the main library. A solver implements `BaseJSChallengeSolver` and is exported from `lib/solvers.dart` or supplied by the caller via `lib/js_challenge.dart`.
+- JS runtimes stay out of the main library. A solver or PO token provider implements `BaseJSChallengeSolver`, `BasePoTokenProvider`, or `BaseWebJsRunner` (interfaces in `lib/js_challenge.dart`), while `dart:io` implementations (`DenoEJSSolver`, `ChromiumCdpJsRunner`) are exported from `lib/solvers.dart` and Flutter WebView adapters live in `packages/youtube_explode_webview/`.
 - Public methods that take an id accept the same inputs as today: a raw id, a URL, or the value object. Normalize with `VideoId.fromString`, `PlaylistId.fromString`, or `ChannelId.fromString` at the boundary.
 - Ids and URLs are validated in the value object. Invalid input throws `ArgumentError`. `toString()` returns the raw id.
 - Public models that leave the library are `@freezed` and immutable. Generated `*.freezed.dart` and `*.g.dart` are committed. Regenerate with `dart run build_runner build --delete-conflicting-outputs`. Do not edit generated files.
@@ -104,7 +104,7 @@ Throw a subclass of `YoutubeExplodeException`. The message says whether the fail
 `analysis_options.yaml` includes `package:lints/recommended.yaml` and sets `prefer_relative_imports: true`. Use relative imports inside `lib/src`.
 
 - `strict-casts` is off and `avoid_dynamic_calls` is off because page JSON is dynamic. New public signatures stay typed. `dynamic` is only for the id-or-URL entry points.
-- Stream capabilities are mixins (`StreamInfo`, `VideoStreamInfo`, `AudioStreamInfo`). Concrete formats are types under `streams/types` (muxed, audio-only, video-only, HLS). Extend the mixin when every format shares the field; add a type when the format differs.
+- Stream capabilities are mixins (`StreamInfo`, `VideoStreamInfo`, `AudioStreamInfo`, `SabrStreamInfo`). Concrete formats are types under `streams/types` (muxed, audio-only, video-only, HLS, and `streams/types/sabr/` for SABR). Extend the mixin when every format shares the field; add a type when the format differs.
 - Paged results extend `BasePagedList` and implement `nextPage()`.
 - Run `dart analyze` on the files you change. Analyzer excludes `*.g.dart` and `*.freezed.dart`.
 
@@ -112,7 +112,8 @@ Throw a subclass of `YoutubeExplodeException`. The message says whether the fail
 
 `dart test` is the suite CI runs.
 
-- Id parsing, URL parsing, and pure mapping use fixtures in `test/data.dart` and do not touch the network.
+- Id parsing, URL parsing, SABR/UMP codec/stream logic (`test/sabr/`), BotGuard/EJS (`test/botguard/`), and offline client policies (`test/stream_client_unit_test.dart`) use mocks/fixtures and do not touch the network.
+- Changes in `packages/youtube_explode_webview/` must also pass `flutter analyze` and `flutter test` inside that package directory.
 - Tests that request YouTube pass `skip: skipGH` (`test/skip_gh.dart`). GitHub Actions is blocked by YouTube.
 - A parser fix adds a case to the existing group, or a fixture, for the page shape that broke.
 
